@@ -4,9 +4,21 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+
+_TIMEOUT_S = 5.0
+PENDING = "pending"
+GONE = "gone"
+OFFLINE = "offline"
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    # 本机审批接口只走回环。默认 opener 会读 Windows 代理设置，把 127.0.0.1 也交给代理。
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _request(url: str, token: str, *, method: str = "GET", payload: dict[str, Any] | None = None, session: str = "") -> Any:
@@ -21,19 +33,20 @@ def _request(url: str, token: str, *, method: str = "GET", payload: dict[str, An
             **({"x-guard-session": session} if session else {}),
         },
     )
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with _opener().open(request, timeout=_TIMEOUT_S) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
-def _find_pending(base_url: str, token: str, approval_id: str, session: str = "") -> dict[str, Any] | None:
+def _probe(base_url: str, token: str, approval_id: str, session: str = "") -> tuple[str, dict[str, Any] | None]:
+    """Distinguish a resolved ticket from a local connection failure."""
     try:
         data = _request(base_url.rstrip("/") + "/api/local/approvals", token, session=session)
     except (OSError, ValueError, urllib.error.URLError):
-        return None
+        return OFFLINE, None
     for ticket in data.get("pending", []):
         if ticket.get("approval_id") == approval_id:
-            return ticket
-    return None
+            return PENDING, ticket
+    return GONE, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,8 +56,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session", default="")
     args = parser.parse_args(argv)
     token = os.getenv("WIN_MCP_GUARD_LOCAL_TOKEN", "")
-    ticket = _find_pending(args.url, token, args.approval_id, args.session)
-    if ticket is None:
+    ticket = None
+    for _attempt in range(6):
+        state, ticket = _probe(args.url, token, args.approval_id, args.session)
+        if state != OFFLINE:
+            break
+        time.sleep(0.5)
+    if state != PENDING or ticket is None:
+        # 服务暂时不可达时由控制台审批兜底；票据已处理则无需再开窗。
         return 0
 
     try:
@@ -100,7 +119,6 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal decided
         if decided:
             return
-        decided = True
         try:
             _request(
                 args.url.rstrip("/") + f"/api/local/approvals/{args.approval_id}",
@@ -108,8 +126,11 @@ def main(argv: list[str] | None = None) -> int:
                 method="POST",
                 payload={"outcome": outcome, "confirm": "CONFIRM", "comment": "desktop approval"},
             )
-        finally:
-            root.destroy()
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            status.configure(text=f"提交失败，窗口继续等待：{type(exc).__name__}", fg="#f87171")
+            return
+        decided = True
+        root.destroy()
 
     def close_denied() -> None:
         if not decided:
@@ -124,9 +145,14 @@ def main(argv: list[str] | None = None) -> int:
     def poll() -> None:
         if decided:
             return
-        if _find_pending(args.url, token, args.approval_id, args.session) is None:
+        state, _ticket = _probe(args.url, token, args.approval_id, args.session)
+        if state == GONE:
             root.destroy()
             return
+        if state == OFFLINE:
+            status.configure(text="本地连接中断，正在重试……", fg="#f87171")
+        else:
+            status.configure(text="等待决定；关闭窗口等同于拒绝。", fg="#a1a1aa")
         root.after(800, poll)
 
     root.after(800, poll)

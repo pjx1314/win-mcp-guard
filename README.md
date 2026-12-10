@@ -135,12 +135,14 @@ python -m venv .venv
 .\.venv\Scripts\win-mcp-guard tray --config config.local.yaml
 ```
 
-托盘通过默认浏览器打开本地控制台。在控制台中完成接入：
+托盘默认用 Edge/Chrome 的 `--app` 独立窗口打开本地控制台，登录态保存在 `state/console_profile`；找不到 Chromium 时退回默认浏览器。托盘菜单可以切换四档模式、复制 MCP 地址和 OAuth PIN、打开实时日志窗、重启 Cloudflare 隧道和熔断。在控制台中完成接入：
 
 1. 点击 **「复制 MCP 地址」**（如免域名隧道 `https://xxxx.trycloudflare.com/mcp` 或你的自定义域名 `https://mcp.example.com/mcp`）；
 2. 打开 **Gemini Web (`gemini.google.com`)** → **Settings → Connected Apps → Custom Apps → Add custom app**，粘贴 MCP 地址；
 3. 跳转到 WinMCP Guard OAuth 授权页后，点击控制台的 **「复制 OAuth 管理员 PIN」** 粘贴确认即可完成配对；
 4. 在控制台「接入与指令」页复制协作指令，更新 Gemini 的 Saved Info 或 Gem。换窗时可粘贴控制台的任务交接单，凭原任务 ID 接续。
+
+隧道传输的边界：`named` 隧道下，声明接受 `text/event-stream` 的 `tools/call` 会收到 12 秒心跳；Quick Tunnel 不支持 SSE，只能返回 JSON。单次调用仍应短于反向代理的读超时（Cloudflare 默认 125 秒），长任务用 `run_command` 转后台再轮询。
 
 ---
 

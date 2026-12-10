@@ -145,6 +145,8 @@ class GuardRuntime:
             self.configured_roots.append(root.resolve(strict=False))
         self.toolset: Any = None
         self.tunnel: Any = None
+        # 供托盘等外部线程把协程投递到 Uvicorn 的事件循环；lifespan 启动后才有值。
+        self.loop: Any = None
         self.local_ui_token = secrets.token_urlsafe(32)
         self.console_token_expires_at = clock.monotonic() + config.server.console_session_minutes * 60
         self.redactor.add_exact_secret(self.local_ui_token)

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import json
+
 import pytest
 
 from tests.platform.app import GuardHarness
+from tests.platform.fs import make_config
 
 pytestmark = pytest.mark.core
 
@@ -60,8 +64,6 @@ async def test_internal_error_becomes_jsonrpc_error(tmp_path):
 
 
 async def test_rate_limit_bucket(tmp_path):
-    from tests.platform.fs import make_config
-
     cfg = make_config(tmp_path)
     cfg.server.rate_limit.per_minute = 1
     cfg.server.rate_limit.per_hour = 100
@@ -72,3 +74,46 @@ async def test_rate_limit_bucket(tmp_path):
         second = await h.rpc("tools/list")
         assert second["status"] == 429
         assert second["headers"].get("retry-after")
+
+
+async def test_named_tunnel_streams_keepalive_for_sse_clients(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, oauth=True)
+    cfg.oauth.allow_localhost_no_auth = True
+    cfg.tunnel.mode = "named"
+    async with GuardHarness(tmp_path, config=cfg) as h:
+        original = h.toolset.call
+
+        async def slow(*args, **kwargs):
+            await asyncio.sleep(0.25)
+            return await original(*args, **kwargs)
+
+        h.toolset.call = slow
+        monkeypatch.setattr("win_mcp_guard.mcp_server._SSE_KEEPALIVE_INTERVAL_S", 0.05)
+        response = await h.client.post(
+            "/mcp",
+            headers={**h.headers(session=True), "accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "context", "arguments": {}}},
+        )
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert ": keepalive" in response.text
+        data = [line[len("data: "):] for line in response.text.splitlines() if line.startswith("data: ")]
+        assert json.loads(data[-1])["id"] == 7
+
+
+@pytest.mark.parametrize(
+    ("mode", "accept"),
+    [("quick", "application/json, text/event-stream"), ("named", "application/json")],
+    ids=["quick-tunnel", "json-only-client"],
+)
+async def test_other_tunnel_paths_keep_json_responses(tmp_path, mode, accept):
+    cfg = make_config(tmp_path, oauth=True)
+    cfg.oauth.allow_localhost_no_auth = True
+    cfg.tunnel.mode = mode
+    async with GuardHarness(tmp_path, config=cfg) as h:
+        response = await h.client.post(
+            "/mcp",
+            headers={**h.headers(session=True), "accept": accept},
+            json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "context", "arguments": {}}},
+        )
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["result"]["content"][0]["type"] == "text"

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- 独立版 MCP 增加 `2025-11-25` 协商。缺省或未知版本改用 `2025-11-25`，POST 响应改为 JSON，移除 GET SSE 保活和 POST SSE 心跳。
+- 独立版 MCP 增加 `2025-11-25` 协商。缺省或未知版本改用 `2025-11-25`。缺省响应改为 JSON，移除 GET SSE 保活；named 隧道下，接受 `text/event-stream` 的 `tools/call` 仍按 12 秒发送心跳，避免代理读超时。Quick Tunnel 不支持 SSE，保持 JSON。
+- 桌面审批窗只走回环，显式忽略系统代理；本地连接中断时保留窗口并继续重试，票据已处理才关闭。
+- 托盘恢复 Edge/Chrome `--app` 独立控制台窗与独立 profile、四态图标、模式切换、复制地址/PIN、实时日志窗和隧道重启。`pythonw` 启动不再安装 uvicorn 默认日志；退出先让 Uvicorn 有界收尾，再停 cloudflared 和命令。
 - 默认注册 12 个工具。Windows 和浏览器工具按需启用。移除专用补丁、删除、目录树、Git 快照、Toast 和机器画像工具。
 - 文件接口改用 `read_file`、`write_file`、`edit_file`、`grep_search`，新增按文件名分页的 `find_files`。新增字节偏移续读和写前快照。覆盖或追加已有文件需显式指定。
 - `run_command` 默认使用 PowerShell 7，现场审批和前台等待共用预算。执行超时且有后台名额时，原进程继续。`manage_task` 合并后台命令的查看、增量日志和停止操作。显式回退 5.1 时，所有执行路径都返回警告并写入审计。

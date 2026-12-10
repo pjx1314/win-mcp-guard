@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from . import __version__
 from .agent_tools import AgentToolset, ToolOutput, create_tool_packs
@@ -31,6 +31,8 @@ from .tunnel import TunnelManager
 MCP_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BODY_BYTES = 16 * 1024 * 1024
+# 仅 named 隧道使用：Quick Tunnel 官方不支持 SSE，不能靠流式响应续命。
+_SSE_KEEPALIVE_INTERVAL_S = 12.0
 
 
 def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -178,6 +180,7 @@ def create_standalone_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        runtime.loop = asyncio.get_running_loop()
         tunnel.start(oauth)
         bridge = None
         if config.server.desktop_approval:
@@ -189,6 +192,7 @@ def create_standalone_app(
         try:
             yield
         finally:
+            runtime.loop = None
             if bridge is not None:
                 bridge.stop()
             tunnel.stop()
@@ -412,6 +416,21 @@ def create_standalone_app(
             )
             return _rpc_error(req_id, -32603, "Internal error"), session.session_id
 
+    async def _stream_tool_call(message: dict[str, Any], session_id: str):
+        task = asyncio.create_task(_handle_one(message, session_id))
+        try:
+            while True:
+                done, _pending = await asyncio.wait({task}, timeout=_SSE_KEEPALIVE_INTERVAL_S)
+                if done:
+                    break
+                yield ": keepalive\n\n"
+            response, _sid = task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+        if response is not None:
+            yield "event: message\ndata: " + json.dumps(response, ensure_ascii=False) + "\n\n"
+
     @app.post("/mcp")
     async def mcp_post(request: Request):
         preflight = _preflight(request)
@@ -433,6 +452,26 @@ def create_standalone_app(
                 return JSONResponse(status_code=exc.status_code, content=_rpc_error(None, int(exc.detail.get("code") or -32700), str(exc.detail.get("message") or "error")))
             return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         sid = _session_id(request)
+        accepts_sse = "text/event-stream" in (request.headers.get("accept") or "").lower()
+        if (
+            isinstance(body, dict)
+            and body.get("method") == "tools/call"
+            and "id" in body
+            and accepts_sse
+            and config.tunnel.mode == "named"
+            and sid
+            and runtime.get_existing_session(sid) is not None
+        ):
+            # Cloudflare named 隧道下，长审批或慢工具需要持续字节流，避免代理读超时返回 524。
+            return StreamingResponse(
+                _stream_tool_call(body, sid),
+                media_type="text/event-stream",
+                headers={
+                    "Mcp-Session-Id": sid,
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                },
+            )
         if isinstance(body, list):
             responses: list[dict[str, Any]] = []
             for item in body:
